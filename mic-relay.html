@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Wisp Mic Relay</title>
+<style>
+  :root {
+    --bg: #0d1210;
+    --panel: #141b18;
+    --line: #24322c;
+    --text: #d8e6de;
+    --dim: #6d8579;
+    --live: #5fd0a0;
+    --live-glow: rgba(95, 208, 160, 0.35);
+    --idle: #3a463f;
+    --warn: #d99a5f;
+    --mono: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--mono);
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    gap: 28px;
+  }
+  .frame {
+    width: 100%;
+    max-width: 420px;
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
+  }
+  .label {
+    font-size: 11px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--dim);
+  }
+  h1 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--text);
+  }
+  h1 span { color: var(--live); }
+
+  .ring-wrap {
+    position: relative;
+    width: 210px;
+    height: 210px;
+    margin: 8px auto 0;
+    align-self: center;
+  }
+  svg { width: 100%; height: 100%; transform: rotate(-90deg); }
+  .ring-bg { fill: none; stroke: var(--line); stroke-width: 4; }
+  .ring-level {
+    fill: none;
+    stroke: var(--idle);
+    stroke-width: 4;
+    stroke-linecap: round;
+    transition: stroke-dashoffset 60ms linear, stroke 200ms ease;
+  }
+  .ring-level.live { stroke: var(--live); filter: drop-shadow(0 0 6px var(--live-glow)); }
+  .ring-center {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    pointer-events: none;
+  }
+  .status-word {
+    font-size: 13px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--dim);
+  }
+  .status-word.live { color: var(--live); }
+  .status-word.warn { color: var(--warn); }
+
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  input[type=text] {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 14px;
+    padding: 12px 14px;
+    border-radius: 6px;
+    outline: none;
+  }
+  input[type=text]:focus { border-color: var(--live); }
+
+  button {
+    font-family: var(--mono);
+    font-size: 13px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    padding: 14px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: var(--panel);
+    color: var(--text);
+    cursor: pointer;
+  }
+  button.primary {
+    background: var(--live);
+    color: #06120c;
+    border-color: var(--live);
+    font-weight: 600;
+  }
+  button.primary.active {
+    background: var(--warn);
+    border-color: var(--warn);
+  }
+  button:active { opacity: 0.85; }
+
+  .log {
+    font-size: 11px;
+    color: var(--dim);
+    line-height: 1.6;
+    max-height: 90px;
+    overflow-y: auto;
+    border-top: 1px solid var(--line);
+    padding-top: 12px;
+  }
+  .log div:last-child { color: var(--text); }
+</style>
+</head>
+<body>
+  <div class="frame">
+    <div>
+      <div class="label">wisp / remote ear</div>
+      <h1>Mic <span>Relay</span></h1>
+    </div>
+
+    <div class="ring-wrap">
+      <svg viewBox="0 0 100 100">
+        <circle class="ring-bg" cx="50" cy="50" r="44"></circle>
+        <circle id="ringLevel" class="ring-level" cx="50" cy="50" r="44"
+                stroke-dasharray="276.5" stroke-dashoffset="276.5"></circle>
+      </svg>
+      <div class="ring-center">
+        <div id="statusWord" class="status-word">idle</div>
+      </div>
+    </div>
+
+    <div class="field">
+      <label class="label" for="host">pi address (ws://ip:port)</label>
+      <input type="text" id="host" placeholder="ws://100.103.122.99:8765" autocapitalize="off" autocorrect="off">
+    </div>
+
+    <button id="toggle" class="primary">Connect &amp; Listen</button>
+
+    <div class="log" id="log">
+      <div>ready.</div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const TARGET_RATE = 16000;
+  const $ = id => document.getElementById(id);
+  const hostInput = $('host'), toggleBtn = $('toggle'), statusWord = $('statusWord'),
+        ringLevel = $('ringLevel'), logEl = $('log');
+
+  hostInput.value = localStorage.getItem('wisp_host') || '';
+
+  let ws = null, audioCtx = null, sourceNode = null, workletNode = null, stream = null;
+  let connected = false;
+
+  const CIRC = 276.5;
+  function setLevel(v) {
+    const clamped = Math.max(0, Math.min(1, v));
+    ringLevel.style.strokeDashoffset = String(CIRC * (1 - clamped));
+  }
+  function setStatus(word, cls) {
+    statusWord.textContent = word;
+    statusWord.className = 'status-word' + (cls ? ' ' + cls : '');
+    ringLevel.className = 'ring-level' + (cls === 'live' ? ' live' : '');
+  }
+  function log(msg) {
+    const d = document.createElement('div');
+    d.textContent = msg;
+    logEl.appendChild(d);
+    while (logEl.children.length > 6) logEl.removeChild(logEl.firstChild);
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  // Simple linear resampler: Float32 at srcRate -> Int16 at TARGET_RATE
+  function resampleAndConvert(float32, srcRate) {
+    const ratio = srcRate / TARGET_RATE;
+    const outLen = Math.floor(float32.length / ratio);
+    const out = new Int16Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const srcIdx = i * ratio;
+      const i0 = Math.floor(srcIdx);
+      const i1 = Math.min(i0 + 1, float32.length - 1);
+      const frac = srcIdx - i0;
+      const sample = float32[i0] * (1 - frac) + float32[i1] * frac;
+      const clamped = Math.max(-1, Math.min(1, sample));
+      out[i] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
+    }
+    return out;
+  }
+
+  async function start() {
+    const host = hostInput.value.trim();
+    if (!host) { log('enter the pi address first'); return; }
+    localStorage.setItem('wisp_host', host);
+
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }
+      });
+    } catch (e) {
+      log('mic permission denied: ' + e.message);
+      return;
+    }
+
+    ws = new WebSocket(host);
+    ws.binaryType = 'arraybuffer';
+
+    ws.onopen = () => {
+      log('connected to wisp.');
+      setStatus('live', 'live');
+      connected = true;
+      toggleBtn.textContent = 'Disconnect';
+      toggleBtn.classList.add('active');
+      startAudioPipeline();
+    };
+    ws.onclose = () => {
+      log('disconnected.');
+      stop();
+    };
+    ws.onerror = () => {
+      log('connection error - check address/port.');
+    };
+  }
+
+  function startAudioPipeline() {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    sourceNode = audioCtx.createMediaStreamSource(stream);
+
+    // ScriptProcessorNode: deprecated but universally supported, sufficient for this.
+    const bufferSize = 4096;
+    workletNode = audioCtx.createScriptProcessor(bufferSize, 1, 1);
+    workletNode.onaudioprocess = (e) => {
+      const input = e.inputBuffer.getChannelData(0);
+
+      // level meter (RMS)
+      let sum = 0;
+      for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
+      setLevel(Math.sqrt(sum / input.length) * 6);
+
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        const pcm16 = resampleAndConvert(input, audioCtx.sampleRate);
+        ws.send(pcm16.buffer);
+      }
+    };
+    sourceNode.connect(workletNode);
+    workletNode.connect(audioCtx.destination);
+  }
+
+  function stop() {
+    connected = false;
+    toggleBtn.textContent = 'Connect & Listen';
+    toggleBtn.classList.remove('active');
+    setStatus('idle', '');
+    setLevel(0);
+    if (workletNode) { workletNode.disconnect(); workletNode = null; }
+    if (sourceNode) { sourceNode.disconnect(); sourceNode = null; }
+    if (audioCtx) { audioCtx.close(); audioCtx = null; }
+    if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+    if (ws) { try { ws.close(); } catch (_) {} ws = null; }
+  }
+
+  toggleBtn.addEventListener('click', () => {
+    if (connected) stop(); else start();
+  });
+
+  // Keep screen awake while listening, if supported
+  let wakeLock = null;
+  document.addEventListener('visibilitychange', async () => {
+    if (connected && document.visibilityState === 'visible' && 'wakeLock' in navigator) {
+      try { wakeLock = await navigator.wakeLock.request('screen'); } catch (_) {}
+    }
+  });
+})();
+</script>
+</body>
+</html>
