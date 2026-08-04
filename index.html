@@ -222,6 +222,14 @@
     return out;
   }
 
+  // How far the socket's outgoing buffer is allowed to grow before we
+  // start dropping frames instead of queueing them. Once the receiver
+  // (Pi) falls behind, queueing just means Wisp responds to stale audio.
+  const BACKPRESSURE_LIMIT = 8192; // bytes
+  // RMS threshold below which a chunk is treated as silence and not sent.
+  // Tune this to your mic/room noise floor.
+  const SPEECH_THRESHOLD = 0.02;
+
   async function start() {
     const host = hostInput.value.trim();
     if (!host) { log('enter the pi address first'); return; }
@@ -269,9 +277,21 @@
       // level meter (RMS)
       let sum = 0;
       for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
-      setLevel(Math.sqrt(sum / input.length) * 6);
+      const rms = Math.sqrt(sum / input.length);
+      setLevel(rms * 6);
 
       if (ws && ws.readyState === WebSocket.OPEN) {
+        // Gate: don't send silence, it just adds dead time to the queue.
+        if (rms < SPEECH_THRESHOLD) return;
+
+        // Backpressure: if the socket already has a chunk's worth of
+        // unsent data, the Pi is behind. Drop this frame instead of
+        // piling more audio on top of a growing backlog.
+        if (ws.bufferedAmount > BACKPRESSURE_LIMIT) {
+          log('backpressure - dropping frame');
+          return;
+        }
+
         const pcm16 = resampleAndConvert(input, audioCtx.sampleRate);
         ws.send(pcm16.buffer);
       }
