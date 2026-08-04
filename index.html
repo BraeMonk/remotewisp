@@ -229,7 +229,7 @@
 
     try {
       stream = await navigator.mediaDevices.getUserMedia({
-        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }
+        audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false }
       });
     } catch (e) {
       log('mic permission denied: ' + e.message);
