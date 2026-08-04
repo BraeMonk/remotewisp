@@ -237,10 +237,11 @@
   // How far the socket's outgoing buffer is allowed to grow before we
   // start dropping frames instead of queueing them. Once the receiver
   // (Pi) falls behind, queueing just means Wisp responds to stale audio.
+  // Streaming is now continuous (no RMS gate - the Pi's own VAD decides
+  // speech vs. silence and needs to actually see the silence to do that),
+  // so this matters more than it used to: it's the only thing keeping a
+  // slow Pi from accumulating an ever-growing backlog of stale audio.
   const BACKPRESSURE_LIMIT = 8192; // bytes
-  // RMS threshold below which a chunk is treated as silence and not sent.
-  // Tune this to your mic/room noise floor.
-  const SPEECH_THRESHOLD = 0.02;
 
   async function start() {
     const host = hostInput.value.trim();
@@ -295,16 +296,17 @@
     workletNode.onaudioprocess = (e) => {
       const input = e.inputBuffer.getChannelData(0);
 
-      // level meter (RMS)
+      // level meter (RMS) - display only, no longer gates what gets sent.
+      // Boundary detection (speech vs. silence, utterance start/end) is
+      // the Pi's job now, via webrtcvad on a continuous stream - it needs
+      // to actually receive the quiet stretches to tell a mid-sentence
+      // pause from you being done talking.
       let sum = 0;
       for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
       const rms = Math.sqrt(sum / input.length);
       setLevel(rms * 6);
 
       if (ws && ws.readyState === WebSocket.OPEN) {
-        // Gate: don't send silence, it just adds dead time to the queue.
-        if (rms < SPEECH_THRESHOLD) return;
-
         // Backpressure: if the socket already has a chunk's worth of
         // unsent data, the Pi is behind. Drop this frame instead of
         // piling more audio on top of a growing backlog.
