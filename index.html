@@ -243,15 +243,16 @@
   // slow Pi from accumulating an ever-growing backlog of stale audio.
   const BACKPRESSURE_LIMIT = 8192; // bytes
 
+    // index (26).html
+
   async function start() {
     const host = hostInput.value.trim();
     if (!host) { log('enter the pi address first'); return; }
     localStorage.setItem('wisp_host', host);
 
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false }
-      });
+      // Keep simpler audio constraints for iOS compatibility
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch (e) {
       log('mic permission denied: ' + e.message);
       return;
@@ -260,14 +261,20 @@
     ws = new WebSocket(host);
     ws.binaryType = 'arraybuffer';
 
-    ws.onopen = () => {
+    ws.onopen = async () => {
       log('connected to wisp.');
       setStatus('live', 'live');
       connected = true;
       toggleBtn.textContent = 'Disconnect';
       toggleBtn.classList.add('active');
+      
+      // Start context and unlock iOS audio safely inside onopen
       startAudioPipeline();
+      if (audioCtx && audioCtx.state === 'suspended') {
+        await audioCtx.resume();
+      }
     };
+    
     ws.onclose = () => {
       log('disconnected.');
       stop();
@@ -275,10 +282,8 @@
     ws.onerror = () => {
       log('connection error - check address/port.');
     };
-    // Status feed from the Pi: what it heard, and whatever Wisp says,
-    // from any source (this mic, the USB mic, or its own initiative).
     ws.onmessage = (event) => {
-      if (typeof event.data !== 'string') return; // audio direction only goes tablet -> pi
+      if (typeof event.data !== 'string') return;
       const cls = event.data.startsWith('[wisp]') ? 'wisp-line'
                  : event.data.startsWith('[heard]') ? 'heard-line'
                  : '';
@@ -288,31 +293,19 @@
 
   function startAudioPipeline() {
     audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
-    if (audioCtx.state === 'suspended') {
-      await audioCtx.resume();
-    }
     sourceNode = audioCtx.createMediaStreamSource(stream);
 
-    // ScriptProcessorNode: deprecated but universally supported, sufficient for this.
     const bufferSize = 4096;
     workletNode = audioCtx.createScriptProcessor(bufferSize, 1, 1);
     workletNode.onaudioprocess = (e) => {
       const input = e.inputBuffer.getChannelData(0);
 
-      // level meter (RMS) - display only, no longer gates what gets sent.
-      // Boundary detection (speech vs. silence, utterance start/end) is
-      // the Pi's job now, via webrtcvad on a continuous stream - it needs
-      // to actually receive the quiet stretches to tell a mid-sentence
-      // pause from you being done talking.
       let sum = 0;
       for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
       const rms = Math.sqrt(sum / input.length);
       setLevel(rms * 6);
 
       if (ws && ws.readyState === WebSocket.OPEN) {
-        // Backpressure: if the socket already has a chunk's worth of
-        // unsent data, the Pi is behind. Drop this frame instead of
-        // piling more audio on top of a growing backlog.
         if (ws.bufferedAmount > BACKPRESSURE_LIMIT) {
           log('backpressure - dropping frame');
           return;
