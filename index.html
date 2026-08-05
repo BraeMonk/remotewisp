@@ -288,6 +288,9 @@
 
   function startAudioPipeline() {
     audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+    if (audioCtx.state === 'suspended') {
+      await audioCtx.resume();
+    }
     sourceNode = audioCtx.createMediaStreamSource(stream);
 
     // ScriptProcessorNode: deprecated but universally supported, sufficient for this.
