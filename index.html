@@ -133,6 +133,19 @@
   }
   button:active { opacity: 0.85; }
 
+  .btn-row {
+    display: flex;
+    gap: 10px;
+  }
+  .btn-row button { flex: 1; }
+
+  button.mute.active {
+    background: var(--warn);
+    border-color: var(--warn);
+    color: #06120c;
+    font-weight: 600;
+  }
+
   .log-label {
     display: flex;
     justify-content: space-between;
@@ -176,7 +189,10 @@
       <input type="text" id="host" placeholder="ws://100.103.122.99:8765" autocapitalize="off" autocorrect="off">
     </div>
 
-    <button id="toggle" class="primary">Connect &amp; Listen</button>
+    <div class="btn-row">
+      <button id="toggle" class="primary">Connect &amp; Listen</button>
+      <button id="mute" class="mute">Mute</button>
+    </div>
 
     <div class="log-label">
       <span class="label">live feed</span>
@@ -190,13 +206,14 @@
 (() => {
   const TARGET_RATE = 16000;
   const $ = id => document.getElementById(id);
-  const hostInput = $('host'), toggleBtn = $('toggle'), statusWord = $('statusWord'),
+  const hostInput = $('host'), toggleBtn = $('toggle'), muteBtn = $('mute'), statusWord = $('statusWord'),
         ringLevel = $('ringLevel'), logEl = $('log');
 
   hostInput.value = localStorage.getItem('wisp_host') || '';
 
   let ws = null, audioCtx = null, sourceNode = null, workletNode = null, stream = null;
   let connected = false;
+  let muted = false;
 
   const CIRC = 276.5;
   function setLevel(v) {
@@ -216,6 +233,21 @@
     while (logEl.children.length > 200) logEl.removeChild(logEl.firstChild);
     logEl.scrollTop = logEl.scrollHeight;
   }
+
+  function setMuted(v) {
+    muted = v;
+    muteBtn.textContent = muted ? 'Unmute' : 'Mute';
+    muteBtn.classList.toggle('active', muted);
+    if (muted) {
+      setLevel(0);
+      if (connected) setStatus('muted', 'warn');
+      else setStatus('idle', '');
+    } else if (connected) {
+      setStatus('live', 'live');
+    }
+  }
+
+  muteBtn.addEventListener('click', () => setMuted(!muted));
 
   // Simple linear resampler: Float32 at srcRate -> Int16 at TARGET_RATE
   function resampleAndConvert(float32, srcRate) {
@@ -263,7 +295,7 @@
 
     ws.onopen = async () => {
       log('connected to wisp.');
-      setStatus('live', 'live');
+      setStatus(muted ? 'muted' : 'live', muted ? 'warn' : 'live');
       connected = true;
       toggleBtn.textContent = 'Disconnect';
       toggleBtn.classList.add('active');
@@ -299,6 +331,11 @@
     workletNode = audioCtx.createScriptProcessor(bufferSize, 1, 1);
     workletNode.onaudioprocess = (e) => {
       const input = e.inputBuffer.getChannelData(0);
+
+      if (muted) {
+        setLevel(0);
+        return;
+      }
 
       let sum = 0;
       for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
